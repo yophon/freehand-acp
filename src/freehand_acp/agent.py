@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -66,6 +67,8 @@ STOP = {"done": "end_turn", "replied": "end_turn", "idle": "end_turn", "stopped_
         "context_full": "max_tokens", "stopped_refusal": "refusal", "interrupted": "cancelled"}
 SOFT_STOPS = ("stopped_max_cost", "stopped_usage_limit")       # the turn ends; the person is told why
 UNTRUSTED = "This folder is not trusted"
+SESSIONS_PAGE = 50            # sessions per page; clients ask again with next_cursor
+SESSIONS_CACHE_S = 5.0        # how long a scan of Freehand's own sessions is reused
 # Another Freehand process (a terminal, the browser, another editor window) holds the session, so Freehand did not take
 # the prompt. Its SessionBusy says so; up to 0.1.4 `-p` lets it escape as a traceback (exit 1), later Freehand may end
 # with a `result` line carrying the same words (microsoft/FreeHand#427).
@@ -100,6 +103,7 @@ class FreehandAgent:
         self.closed: set[str] = set()                  # closed in this connection: load or resume to use again
         self.models: list[str] | None = None
         self._models_started = False
+        self._external_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
         self._tasks: set[asyncio.Future[Any]] = set()
 
     def on_connect(self, conn: Any) -> None:
@@ -176,8 +180,7 @@ class FreehandAgent:
     async def list_sessions(self, cwd: str | None = None, cursor: str | None = None,
                             **kwargs: Any) -> ListSessionsResponse:
         self._require_init()
-        if cursor:                                  # this agent returns everything at once and issues no cursors
-            raise RequestError.invalid_params({"message": "unknown cursor", "cursor": cursor})
+        start = self._cursor(cursor)
         local = os.path.normpath(to_local_path(cwd)) if cwd else None
         entries: dict[str, SessionInfo] = {}
         stamps: dict[str, float] = {}
@@ -191,7 +194,7 @@ class FreehandAgent:
                                         updated_at=freehand.iso(stamps[r.id]))
         if local is not None:                       # sessions started in Freehand itself, in this folder
             known = {r.freehand_id for r in records}
-            for s in freehand.sessions_in(local):
+            for s in self._external_sessions(local):
                 if s["id"] in known or s["id"] in entries:
                     continue
                 d = freehand.session_dir(s["id"])
@@ -200,7 +203,29 @@ class FreehandAgent:
                 entries[s["id"]] = SessionInfo(session_id=s["id"], cwd=cwd or local, title=title or None,
                                                updated_at=freehand.iso(s["updated"]))
         ordered = sorted(entries, key=lambda k: stamps.get(k, 0), reverse=True)
-        return ListSessionsResponse(sessions=[entries[k] for k in ordered])
+        page = ordered[start:start + SESSIONS_PAGE]
+        more = start + SESSIONS_PAGE < len(ordered)
+        return ListSessionsResponse(sessions=[entries[k] for k in page],
+                                    next_cursor=str(start + SESSIONS_PAGE) if more else None)
+
+    @staticmethod
+    def _cursor(cursor: str | None) -> int:
+        """The offset a client's opaque cursor names; anything else is rejected rather than guessed."""
+        if not cursor:
+            return 0
+        if not cursor.isdigit():
+            raise RequestError.invalid_params({"message": "unknown cursor", "cursor": cursor})
+        return int(cursor)
+
+    def _external_sessions(self, local: str) -> list[dict[str, Any]]:
+        """Freehand's own sessions in *local*, rescanned at most once every SESSIONS_CACHE_S (each costs file reads)."""
+        now = time.monotonic()
+        cached = self._external_cache.get(local)
+        if cached is not None and now - cached[0] < SESSIONS_CACHE_S:
+            return cached[1]
+        found = freehand.sessions_in(local)
+        self._external_cache[local] = (now, found)
+        return found
 
     async def close_session(self, session_id: str, **kwargs: Any) -> CloseSessionResponse:
         self._require_init()

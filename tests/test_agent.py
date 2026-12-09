@@ -10,8 +10,8 @@ from types import SimpleNamespace
 import pytest
 from acp import RequestError
 
-from freehand_acp.agent import FreehandAgent
-from freehand_acp.store import Store
+from freehand_acp.agent import SESSIONS_PAGE, FreehandAgent
+from freehand_acp.store import SessionRecord, Store
 
 
 def run(coro):
@@ -222,6 +222,22 @@ def test_load_session_started_in_freehand(env, conn) -> None:
     run(agent.prompt(session_id=d.name, prompt=text("More")))
     argv = prompts(env)[0]["argv"]
     assert argv[argv.index("--resume") + 1] == d.name
+
+
+def test_session_list_is_paged(env, conn) -> None:
+    store = Store(env["acp_home"])
+    for i in range(51):
+        sid = f"acp-page{i:02d}"
+        d = env["fh_home"] / "sessions" / sid
+        d.mkdir(parents=True)
+        store.save(SessionRecord(id=sid, cwd=str(env["work"]), client_cwd=str(env["work"]), freehand_id=sid))
+    agent = make(env, conn)
+    first = run(agent.list_sessions(cwd=str(env["work"])))
+    assert len(first.sessions) == SESSIONS_PAGE and first.next_cursor == str(SESSIONS_PAGE)
+    second = run(agent.list_sessions(cwd=str(env["work"]), cursor=first.next_cursor))
+    assert len(second.sessions) == 1 and second.next_cursor is None
+    with pytest.raises(RequestError):
+        run(agent.list_sessions(cwd=str(env["work"]), cursor="not-a-cursor"))
 
 
 def test_unknown_session(env, conn) -> None:
