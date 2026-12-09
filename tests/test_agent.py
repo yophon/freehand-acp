@@ -113,6 +113,23 @@ def test_model_and_effort_options(env, conn) -> None:
     assert any(c["argv"] == ["models"] for c in calls(env))
 
 
+def test_a_model_list_is_refreshed_after_a_failure_and_ttl(env, conn) -> None:
+    agent = make(env, conn)
+
+    async def go():
+        await agent.new_session(cwd=str(env["work"]))
+        await asyncio.sleep(0.5)                       # the background `freehand models`
+        assert agent.models == ["fake-model-a", "fake-model-b"]
+        agent._models_arrived([])                     # a failed refresh keeps what is already shown
+        assert agent.models == ["fake-model-a", "fake-model-b"]
+        agent._models_at = 0.0                        # older than MODELS_TTL_S
+        await agent.new_session(cwd=str(env["work"]))
+        await asyncio.sleep(0.5)
+        assert agent.models == ["fake-model-a", "fake-model-b"]
+
+    run(go())
+
+
 def test_cancel_interrupts_the_run(env, conn) -> None:
     agent = make(env, conn)
 

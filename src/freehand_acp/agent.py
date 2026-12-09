@@ -17,6 +17,7 @@ import os
 import re
 import subprocess
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -66,6 +67,7 @@ STOP = {"done": "end_turn", "replied": "end_turn", "idle": "end_turn", "stopped_
         "context_full": "max_tokens", "stopped_refusal": "refusal", "interrupted": "cancelled"}
 SOFT_STOPS = ("stopped_max_cost", "stopped_usage_limit")       # the turn ends; the person is told why
 UNTRUSTED = "This folder is not trusted"
+MODELS_TTL_S = 300.0          # how long a loaded model list is reused before a background refresh
 # Another Freehand process (a terminal, the browser, another editor window) holds the session, so Freehand did not take
 # the prompt. Its SessionBusy says so; up to 0.1.4 `-p` lets it escape as a traceback (exit 1), later Freehand may end
 # with a `result` line carrying the same words (microsoft/FreeHand#427).
@@ -100,6 +102,8 @@ class FreehandAgent:
         self.closed: set[str] = set()                  # closed in this connection: load or resume to use again
         self.models: list[str] | None = None
         self._models_started = False
+        self._models_at = 0.0
+        self._refresh_started = False
         self._tasks: set[asyncio.Future[Any]] = set()
 
     def on_connect(self, conn: Any) -> None:
@@ -427,10 +431,15 @@ class FreehandAgent:
 
     def _load_models(self) -> None:
         """`freehand models` once per connection, in a daemon thread (it asks the service, which takes a moment, and
-        must not hold up the adapter's exit); sessions get the list when it arrives."""
-        if self.models is not None or self._models_started:
+        must not hold up the adapter's exit); sessions get the list when it arrives. A list older than MODELS_TTL_S is
+        refreshed behind the response, and a first call that failed is retried the same way."""
+        now = time.monotonic()
+        if self._models_started:
+            if now - self._models_at >= MODELS_TTL_S:
+                self._refresh_models()
             return
         self._models_started = True
+        self._models_at = now
         loop = asyncio.get_running_loop()
 
         def work() -> None:
@@ -439,9 +448,26 @@ class FreehandAgent:
                 loop.call_soon_threadsafe(self._models_arrived, names)
         threading.Thread(target=work, name="freehand-models", daemon=True).start()
 
-    def _models_arrived(self, names: list[str]) -> None:
+    def _refresh_models(self) -> None:
+        """Fetch the list off the event loop and push it to open sessions when it arrives."""
+        if self._refresh_started:
+            return
+        self._refresh_started = True
+        self._models_at = time.monotonic()
+        loop = asyncio.get_running_loop()
+
+        def work() -> None:
+            names = fetch_models()
+            with contextlib.suppress(RuntimeError):           # the connection closed meanwhile
+                loop.call_soon_threadsafe(self._models_arrived, names, True)
+        threading.Thread(target=work, name="freehand-models", daemon=True).start()
+
+    def _models_arrived(self, names: list[str], push: bool = True) -> None:
+        self._refresh_started = False
+        if not names:                               # a failed refresh keeps the list already shown
+            return
         self.models = names
-        if names:
+        if push:
             self._background(self._push_options())
 
     async def _push_options(self) -> None:
