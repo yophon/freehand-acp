@@ -29,6 +29,11 @@ def _fence(text: str) -> str:
     return "`" * max(3, longest + 1)
 
 
+def _attr(value: str) -> str:
+    """A path that stays inside the path attribute of a <file> block."""
+    return value.replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def _save(attach_dir: Path, data: bytes, suffix: str) -> Path:
     attach_dir.mkdir(parents=True, exist_ok=True)
     n = sum(1 for _ in attach_dir.iterdir()) + 1
@@ -54,7 +59,7 @@ def build_prompt(blocks: list[Any], attach_dir: Path) -> str:
             text = _get(resource, "text")
             if text is not None:
                 fence = _fence(str(text))
-                attached.append(f'<file path="{path}">\n{fence}\n{text}\n{fence}\n</file>')
+                attached.append(f'<file path="{_attr(path)}">\n{fence}\n{text}\n{fence}\n</file>')
             else:
                 blob = _get(resource, "blob")
                 try:

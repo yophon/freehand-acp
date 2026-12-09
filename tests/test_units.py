@@ -57,6 +57,14 @@ def test_prompt_image_is_saved(tmp_path: Path) -> None:
     assert f"[Image attached by the person: {saved}]" in out
 
 
+def test_prompt_escapes_the_file_path_attribute(tmp_path: Path) -> None:
+    path = tmp_path / 'a & b "c" <d>.txt'
+    path.write_text("hello")
+    out = build_prompt([{"type": "resource", "resource": {"uri": path.as_uri(), "text": "hello"}}], tmp_path / "att")
+    assert f'<file path="{path}"' not in out
+    assert "&amp;" in out and "&quot;" in out and "&lt;" in out and "&gt;" in out
+
+
 def test_prompt_bad_image(tmp_path: Path) -> None:
     out = build_prompt([{"type": "image", "data": "%%%", "mime_type": "image/png"}], tmp_path)
     assert "could not be read" in out
