@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import base64
+import json
 from pathlib import Path
 
 import pytest
 
-from freehand_acp import events, paths
+from freehand_acp import events, freehand, paths
 from freehand_acp.events import Translator
 from freehand_acp.prompt import build_prompt
 
@@ -60,6 +61,21 @@ def test_prompt_image_is_saved(tmp_path: Path) -> None:
 def test_prompt_bad_image(tmp_path: Path) -> None:
     out = build_prompt([{"type": "image", "data": "%%%", "mime_type": "image/png"}], tmp_path)
     assert "could not be read" in out
+
+
+# ---- efforts ----------------------------------------------------------------------------------------------------- #
+def test_efforts_follow_the_model_and_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FREEHAND_HOME", str(tmp_path))
+    (tmp_path / "models.json").write_text(json.dumps({"efforts": {
+        "api.example": {"m1": "low high", "m2": "none medium"},
+    }}))
+    cfg = {"api_base": "https://api.example/v1"}
+    assert freehand.efforts(cfg, "m1") == ["low", "high"]
+    assert freehand.efforts(cfg, "m2") == ["none", "medium"]
+    assert freehand.efforts(cfg, "m3") == list(freehand.EFFORTS)
+    assert freehand.fit_effort("low", ["none", "medium"]) == "medium"
+    assert freehand.fit_effort("none", ["low", "high"]) == "low"
+    assert freehand.fit_effort("max", ["medium", "xhigh"]) == "xhigh"
 
 
 # ---- events ------------------------------------------------------------------------------------------------------ #

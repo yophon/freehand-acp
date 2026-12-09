@@ -220,8 +220,12 @@ class FreehandAgent:
             if choice is not None and not _MODEL_NAME.match(choice):
                 raise RequestError.invalid_params({"message": f"not a model name: {choice!r}"})
             record.model = choice
+            cfg = freehand.defaults()
+            offered = freehand.efforts(cfg, record.model or cfg.get("model"))
+            record.effort = freehand.fit_effort(record.effort, offered)
         elif config_id == "effort":
-            if choice is not None and choice not in freehand.EFFORTS:
+            cfg = freehand.defaults()
+            if choice is not None and choice not in freehand.efforts(cfg, record.model or cfg.get("model")):
                 raise RequestError.invalid_params({"message": f"unknown effort: {choice!r}"})
             record.effort = choice
         else:
@@ -411,6 +415,8 @@ class FreehandAgent:
         if record.model and record.model not in models:
             models.insert(0, record.model)
         default_effort = str(cfg.get("reasoning_effort") or "Freehand's default")
+        efforts = freehand.efforts(cfg, record.model or cfg.get("model"))
+        current_effort = freehand.fit_effort(record.effort, efforts) or DEFAULT
         return [
             SessionConfigOptionSelect(
                 type="select", id="model", name="Model", category="model",
@@ -419,10 +425,10 @@ class FreehandAgent:
                          *[SessionConfigSelectOption(value=m, name=m) for m in models]]),
             SessionConfigOptionSelect(
                 type="select", id="effort", name="Reasoning effort", category="thought_level",
-                current_value=record.effort or DEFAULT,
+                current_value=current_effort,
                 options=[SessionConfigSelectOption(value=DEFAULT, name=f"Default ({default_effort})"),
                          *[SessionConfigSelectOption(value=e, name=freehand.EFFORT_NAMES.get(e, e))
-                           for e in freehand.EFFORTS]]),
+                           for e in efforts]]),
         ]
 
     def _load_models(self) -> None:

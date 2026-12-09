@@ -11,6 +11,7 @@ import re
 import shlex
 import shutil
 import sys
+import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,7 @@ _SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 # Freehand per model and service; it refuses a new session's run with one the model does not take, and says which.
 EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
 EFFORT_NAMES = {"none": "none (thinking off)"}
+LEVELS = EFFORTS                                             # in order; "none" turns thinking off
 
 
 def command() -> list[str]:
@@ -62,6 +64,40 @@ def defaults() -> dict[str, Any]:
     """The model and effort new sessions get from ~/.freehand/config.json (either may be absent)."""
     cfg = read_json(home() / "config.json")
     return cfg if isinstance(cfg, dict) else {}
+
+
+def service(cfg: dict[str, Any]) -> str:
+    """The API host new sessions talk to: the gateway's when one is set, since that is what serves them."""
+    gw = cfg.get("gateway")
+    base = gw.get("api_base") if isinstance(gw, dict) else None
+    return (urllib.parse.urlparse(str(base or cfg.get("api_base") or "")).hostname or "").lower()
+
+
+def efforts(cfg: dict[str, Any], model: str | None = None) -> list[str]:
+    """The reasoning efforts Freehand offers for *model* at that service, as `--effort` does: the levels its
+    `models.json` publishes, else EFFORTS. Run together: a level the model does not take fails the run."""
+    cache = read_json(home() / "models.json")
+    table = cache.get("efforts") if isinstance(cache, dict) else None
+    host = service(cfg)
+    name = str(model or cfg.get("model") or "")
+    plain = name.split("@", 1)[0]
+    names = dict.fromkeys((name, plain, plain.rsplit("/", 1)[-1], plain + "@default"))
+    published = table.get(host) if isinstance(table, dict) and host else None
+    if isinstance(published, dict):
+        for known in names:
+            levels = published.get(known)
+            if isinstance(levels, str):
+                return levels.split()
+    return list(EFFORTS)
+
+
+def fit_effort(effort: str | None, offered: list[str]) -> str | None:
+    """*effort* when *offered* takes it, else the nearest level (a higher one on a tie), never "none" in its place."""
+    if not effort or not offered or effort in offered:
+        return effort
+    at = LEVELS.index(effort) if effort in LEVELS else LEVELS.index("high")
+    choices = [e for e in offered if e != "none"] or offered
+    return min(choices, key=lambda e: (abs(LEVELS.index(e) - at), -LEVELS.index(e)))
 
 
 def usage(d: Path) -> tuple[int, int, float | None] | None:
